@@ -1,0 +1,62 @@
+{
+	"name": "pi-provider-cysuo",
+	"version": "0.1.0",
+	"description": "词元所 (Cysuo) model provider for Pi: DeepSeek V4.1 Flash, ERNIE 5.1 and GLM-5.3 via https://api.cysuo.com/v1",
+	"keywords": [
+		"pi-package",
+		"pi-provider",
+		"pi",
+		"cysuo",
+		"词元所",
+		"deepseek",
+		"ernie",
+		"文心",
+		"glm",
+		"智谱"
+	],
+	"license": "MIT",
+	"type": "module",
+	"main": "index.ts",
+	"files": [
+		"index.ts",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"check": "tsc --noEmit",
+		"test": "vitest run test/catalog.test.ts",
+		"test:live": "vitest run test/live.test.ts"
+	},
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-ai": "1.6.0",
+		"@earendil-works/pi-coding-agent": "1.6.0",
+		"@types/node": "^22.20.0",
+		"typescript": "^6.0.3",
+		"vitest": "^4.1.7"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/hxqhn/pi-provider-cysuo.git"
+	},
+	"homepage": "https://github.com/hxqhn/pi-provider-cysuo#readme",
+	"bugs": {
+		"url": "https://github.com/hxqhn/pi-provider-cysuo/issues"
+	}
+}
