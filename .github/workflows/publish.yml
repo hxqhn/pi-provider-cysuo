@@ -29,4 +29,16 @@ jobs:
       - run: npm test
       - name: Check tag matches package version
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      # 0.1.0 was published by hand before trusted publishing was configured; skip it
+      # here so pushing the tag does not fail with "cannot publish over".
+      - name: Check whether this version is already published
+        id: published
+        run: |
+          if npm view "pi-provider-cysuo@$(node -p 'require("./package.json").version')" version >/dev/null 2>&1; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+            echo "version already on npm, skipping publish"
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+          fi
       - run: npm publish --access public
+        if: steps.published.outputs.already != 'true'
