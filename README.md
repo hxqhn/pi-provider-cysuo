@@ -89,7 +89,7 @@ pi --model cysuo/glm-5.3 --thinking max
 
 - deepseek-v4.1-flash：`image_url`（data URI）可识别；相同前缀第二次请求起 `cached_tokens` 命中。
 - ernie-5.1：不支持图片（400）；没有缓存；首 token 约 2–3 秒；超出 122,880 输入 token 时约 12 分钟后才返回 400 `input token limit is 122880`，本扩展把它标记为上下文溢出，让 Pi 自动压缩后重试。
-- glm-5.3：始终思考；`reasoning_effort` 只接受 low / high / max；不支持图片（400）；缓存命中率高。
+- glm-5.3：始终思考；`reasoning_effort` 只接受 low / high / max；不支持图片（400）；缓存命中率高。`low` 的思考极短，个别请求不返回思考内容（不影响回答）。
 
 ## 常见问题
 

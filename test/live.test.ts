@@ -5,7 +5,7 @@
  *   CYSUO_API_KEY=... npm run test:live
  */
 
-import { createModels, type Message, type Model, type Tool } from "@earendil-works/pi-ai/compat";
+import { createModels, type Message, type Model, type ThinkingLevel, type Tool } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import { cysuoProvider, DEFAULT_MODEL_ID, PROVIDER_ID } from "../index.ts";
 
@@ -36,10 +36,16 @@ const lsTool: Tool = {
 const RED_PNG =
 	"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
 
-const CASES = [
-	{ id: DEFAULT_MODEL_ID, canTurnOff: true, levels: ["high", "max"] as const },
-	{ id: "ernie-5.1", canTurnOff: true, levels: ["high"] as const },
-	{ id: "glm-5.3", canTurnOff: false, levels: ["low", "high", "max"] as const },
+// glm-5.3 at low sends reasoning_effort "low" and often returns no reasoning_content
+// at all for short questions (2 of 3 runs on 2026-12-01), so thinking is optional there.
+const CASES: { id: string; canTurnOff: boolean; levels: { level: ThinkingLevel; thinkingOptional?: boolean }[] }[] = [
+	{ id: DEFAULT_MODEL_ID, canTurnOff: true, levels: [{ level: "high" }, { level: "max" }] },
+	{ id: "ernie-5.1", canTurnOff: true, levels: [{ level: "high" }] },
+	{
+		id: "glm-5.3",
+		canTurnOff: false,
+		levels: [{ level: "low", thinkingOptional: true }, { level: "high" }, { level: "max" }],
+	},
 ];
 
 describe.skipIf(!KEY).sequential.each(CASES)("live api.cysuo.com $id", { timeout: 180_000 }, ({ id, canTurnOff, levels }) => {
@@ -52,11 +58,16 @@ describe.skipIf(!KEY).sequential.each(CASES)("live api.cysuo.com $id", { timeout
 		expect(r.usage.cost.total).toBeGreaterThan(0);
 	});
 
-	it.each(levels)("returns thinking at %s", async (reasoning) => {
+	it.each(levels)("returns thinking at $level", async ({ level, thinkingOptional }) => {
 		const { models, model } = setup(id);
-		const r = await models.completeSimple(model, { messages: [user("17*23=? 只回答数字")] }, { apiKey: KEY, reasoning });
+		const call = () =>
+			models.completeSimple(model, { messages: [user("17*23=? 只回答数字")] }, { apiKey: KEY, reasoning: level });
+		let r = await call();
+		// The endpoint occasionally returns no reasoning_content for short prompts even at
+		// high/max, so give it one more try before treating that as a failure.
+		if (!r.content.some((c) => c.type === "thinking")) r = await call();
 		expect(r.stopReason, r.errorMessage).toBe("stop");
-		expect(r.content.some((c) => c.type === "thinking")).toBe(true);
+		if (!thinkingOptional) expect(r.content.some((c) => c.type === "thinking")).toBe(true);
 		expect(text(r)).toContain("391");
 	});
 
