@@ -1,6 +1,6 @@
 {
 	"name": "pi-provider-cysuo",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "词元所 (Cysuo) model provider for Pi: DeepSeek V4.1 Flash, ERNIE 5.1 and GLM-5.3 via https://api.cysuo.com/v1",
 	"keywords": [
 		"pi-package",

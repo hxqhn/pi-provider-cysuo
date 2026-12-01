@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - 2026-12-01
+
+- Document `pi update --extensions` for upgrading the extension.
+
 ## [0.1.0] - 2026-12-01
 
 - Add the `cysuo` provider (`https://api.cysuo.com/v1`, OpenAI Chat Completions).

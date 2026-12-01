@@ -18,6 +18,8 @@ pi install npm:pi-provider-cysuo
 
 只在当前项目启用：`pi install --local npm:pi-provider-cysuo`。不安装、只试一次：`pi -e npm:pi-provider-cysuo`。
 
+升级：`pi update --extensions`。更新后 Pi 会在启动时显示 CHANGELOG 中的新条目。
+
 ## 配置 API key
 
 在 [词元所控制台](https://cysuo.com) 创建 API key，然后任选一种方式：
