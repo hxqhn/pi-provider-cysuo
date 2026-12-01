@@ -17,7 +17,12 @@ import {
 	type Model,
 	openAICompletionsApi,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	getAgentDir,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 
 export const PROVIDER_ID = "cysuo";
 export const BASE_URL = "https://api.cysuo.com/v1";
@@ -45,7 +50,8 @@ const COMMON_COMPAT = {
 export const MODELS: Model<"openai-completions">[] = [
 	{
 		id: DEFAULT_MODEL_ID,
-		name: "DeepSeek V4.1 Flash (词元所)",
+		// Names equal the ids so /model lists only the id.
+		name: DEFAULT_MODEL_ID,
 		api: "openai-completions",
 		baseUrl: BASE_URL,
 		provider: PROVIDER_ID,
@@ -66,7 +72,7 @@ export const MODELS: Model<"openai-completions">[] = [
 	},
 	{
 		id: "ernie-5.1",
-		name: "ERNIE 5.1 (词元所)",
+		name: "ernie-5.1",
 		api: "openai-completions",
 		baseUrl: BASE_URL,
 		provider: PROVIDER_ID,
@@ -87,7 +93,7 @@ export const MODELS: Model<"openai-completions">[] = [
 	},
 	{
 		id: "glm-5.3",
-		name: "GLM-5.3 (词元所)",
+		name: "glm-5.3",
 		api: "openai-completions",
 		baseUrl: BASE_URL,
 		provider: PROVIDER_ID,
@@ -132,19 +138,127 @@ export function normalizeOverflowError(message: AssistantMessage): AssistantMess
 	return { ...message, errorMessage: `context_length_exceeded: ${text}` };
 }
 
-export function cysuoProvider() {
+/** @param onLogin called after `/login` returns a key, before Pi stores it. */
+export function cysuoProvider(onLogin?: () => void) {
+	const apiKey = envApiKeyAuth("Cysuo API key", [ENV_VAR]);
+	const login = apiKey.login!;
 	return createProvider({
 		id: PROVIDER_ID,
-		name: "词元所 Cysuo",
+		name: "Cysuo",
 		baseUrl: BASE_URL,
-		auth: { apiKey: envApiKeyAuth("词元所 Cysuo API key", [ENV_VAR]) },
+		auth: {
+			apiKey: {
+				...apiKey,
+				login: async (interaction) => {
+					const credential = await login(interaction);
+					onLogin?.();
+					return credential;
+				},
+			},
+		},
 		models: structuredClone(MODELS),
 		api: openAICompletionsApi(),
 	});
 }
 
+// Pi picks and saves a model after /login only for providers in its built-in default-model
+// table, which extensions cannot extend, so this extension does both itself. Without a model
+// Pi keeps its placeholder (provider "unknown").
+const hasNoModel = (ctx: ExtensionContext) => !ctx.model || ctx.model.provider === "unknown";
+
+/**
+ * Writes provider/model as Pi's default for new sessions to the global settings.json, as Ctrl+S
+ * in /model does. Extensions cannot reach the session's SettingsManager, so this uses its own;
+ * it writes only these two fields, under Pi's settings lock. Returns false if already saved.
+ */
+export async function saveDefaultModel(model: Model<any>, cwd: string): Promise<boolean> {
+	const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: false });
+	if (settings.getDefaultProvider() === model.provider && settings.getDefaultModel() === model.id) return false;
+	settings.setDefaultModelAndProvider(model.provider, model.id);
+	await settings.flush();
+	const [failure] = settings.drainErrors();
+	if (failure) throw failure.error;
+	return true;
+}
+
+/**
+ * Makes a cysuo model current and saves it as the default model. Keeps the current model if it
+ * is already a cysuo model, otherwise selects deepseek-v4.1-flash. Returns false while the key
+ * is not configured.
+ */
+export async function useCysuo(pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean> {
+	const current = ctx.model?.provider === PROVIDER_ID ? ctx.model : undefined;
+	const model = current ?? ctx.modelRegistry.find(PROVIDER_ID, DEFAULT_MODEL_ID);
+	if (!model || (!current && !(await pi.setModel(model)))) return false;
+	const ref = `${PROVIDER_ID}/${model.id}`;
+	try {
+		await saveDefaultModel(model, ctx.cwd);
+		ctx.ui.notify(current ? `Saved ${ref} as the default model` : `Selected ${ref} and saved it as the default model`, "info");
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		ctx.ui.notify(`Selected ${ref}, but could not save it as the default model: ${reason}`, "warning");
+	}
+	return true;
+}
+
+const MODEL_FLAGS = new Set(["--model", "--provider", "--models"]);
+
+/**
+ * Applies a saved cysuo default that Pi skipped when it picked the startup model.
+ *
+ * Pi can resolve the startup model before its availability snapshot counts an extension
+ * provider as configured, and then silently starts on another provider's default
+ * (https://github.com/earendil-works/pi/issues/8810, still present in Pi 1.6). A refresh scoped
+ * to cysuo updates its auth status directly; then the saved default is selected. Does nothing
+ * when the session already has messages, a model was given on the command line, model scoping
+ * is active, or the key is not configured. Returns true if it changed the model.
+ */
+export async function restoreSavedDefault(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	argv: readonly string[] = process.argv,
+): Promise<boolean> {
+	const { defaultProvider, defaultModel } = pi.getSettings();
+	if (defaultProvider !== PROVIDER_ID || !defaultModel) return false;
+	if (ctx.model?.provider === PROVIDER_ID && ctx.model.id === defaultModel) return false;
+	if (ctx.scopedModels.length > 0 || argv.some((arg) => MODEL_FLAGS.has(arg.split("=")[0]!))) return false;
+	if (ctx.sessionManager.getBranch().some((entry) => entry.type === "message")) return false;
+	const model = ctx.modelRegistry.find(PROVIDER_ID, defaultModel);
+	if (!model) return false;
+	await ctx.modelRegistry.refresh({ providers: [PROVIDER_ID], allowNetwork: false });
+	if (!(await pi.setModel(model))) return false;
+	ctx.ui.notify(`Selected the saved default model ${PROVIDER_ID}/${model.id}`, "info");
+	return true;
+}
+
+const LOGIN_RETRY_MS = 100;
+const LOGIN_RETRIES = 30;
+
 export default function (pi: ExtensionAPI) {
-	pi.registerProvider(cysuoProvider());
+	let ctx: ExtensionContext | undefined;
+	pi.on("session_start", async (event, c) => {
+		ctx = c;
+		if (event.reason === "startup" || event.reason === "new") await restoreSavedDefault(pi, c);
+	});
+
+	// login() returns before Pi stores the key, so retry until Pi treats cysuo as configured.
+	const useAfterLogin = async () => {
+		for (let i = 0; i < LOGIN_RETRIES; i++) {
+			await new Promise((resolve) => setTimeout(resolve, LOGIN_RETRY_MS));
+			try {
+				if (!ctx || (await useCysuo(pi, ctx))) return;
+			} catch {
+				return; // ctx went stale (session replaced or reloaded)
+			}
+		}
+	};
+	pi.registerProvider(cysuoProvider(() => void useAfterLogin()));
+
+	// Fallback, e.g. for a key added outside this session: select before Pi validates the model.
+	pi.on("input", async (_event, c) => {
+		if (hasNoModel(c)) await useCysuo(pi, c);
+	});
+
 	pi.on("message_end", (event) => {
 		if (event.message.role !== "assistant") return;
 		const message = normalizeOverflowError(event.message);

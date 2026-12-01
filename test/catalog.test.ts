@@ -1,7 +1,7 @@
 /**
  * Offline tests: catalog shape, request payload per model and thinking level, usage
- * parsing of a recorded Cysuo stream (usage arrives in two chunks), and the ernie-5.1
- * overflow normalization.
+ * parsing of a recorded Cysuo stream (usage arrives in two chunks), default model selection
+ * after /login, and the ernie-5.1 overflow normalization.
  */
 
 import {
@@ -14,14 +14,20 @@ import {
 	type Model,
 	type Tool,
 } from "@earendil-works/pi-ai/compat";
-import { describe, expect, it } from "vitest";
-import {
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import extension, {
 	BASE_URL,
 	cysuoProvider,
 	DEFAULT_MODEL_ID,
 	MODELS,
 	normalizeOverflowError,
 	PROVIDER_ID,
+	restoreSavedDefault,
+	saveDefaultModel,
+	useCysuo,
 } from "../index.ts";
 
 const USAGE = {
@@ -124,6 +130,208 @@ describe("catalog", () => {
 	it("does not leak mutations between provider instances", () => {
 		cysuoProvider().getModels()[0]!.cost.input = 999;
 		expect(cysuoProvider().getModels()[0]!.cost.input).not.toBe(999);
+	});
+
+	it("shows the provider as Cysuo and each model by its id only", () => {
+		expect(cysuoProvider().name).toBe("Cysuo");
+		for (const m of MODELS) expect(m.name).toBe(m.id);
+	});
+});
+
+describe("default model selection", () => {
+	const UNKNOWN = { provider: "unknown", id: "unknown", api: "unknown" } as unknown as Model<any>;
+	const OTHER = { provider: "openrouter", id: "moonshotai/kimi-k2.7-code", api: "openai-completions" } as Model<any>;
+	let agentDir: string;
+	const settings = () => JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"));
+
+	beforeEach(() => {
+		agentDir = mkdtempSync(join(tmpdir(), "pi-cysuo-"));
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(agentDir, { recursive: true, force: true });
+	});
+
+	function fakePi(configured: () => boolean, initial: Model<any> = UNKNOWN) {
+		const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+		let provider: ReturnType<typeof cysuoProvider> | undefined;
+		const state = {
+			model: initial as Model<any> | undefined,
+			notes: [] as string[],
+			branch: [] as { type: string }[],
+			refreshes: [] as object[],
+		};
+		const pi = {
+			on: (name: string, handler: (event: any, ctx: any) => unknown) => handlers.set(name, handler),
+			registerProvider: (p: ReturnType<typeof cysuoProvider>) => {
+				provider = p;
+			},
+			setModel: async (model: Model<any>) => {
+				if (!configured()) return false;
+				state.model = model;
+				return true;
+			},
+			getSettings: () => (existsSync(join(agentDir, "settings.json")) ? settings() : {}),
+		};
+		const ctx = {
+			get model() {
+				return state.model;
+			},
+			cwd: agentDir,
+			scopedModels: [] as unknown[],
+			sessionManager: { getBranch: () => state.branch },
+			modelRegistry: {
+				find: (p: string, id: string) => provider!.getModels().find((m) => m.provider === p && m.id === id),
+				refresh: async (options: object) => {
+					state.refreshes.push(options);
+					return { aborted: false, errors: new Map() };
+				},
+			},
+			ui: { notify: (message: string) => state.notes.push(message) },
+		};
+		extension(pi as any);
+		const login = async () => {
+			await handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+			const interaction = { signal: new AbortController().signal, prompt: async () => "key" };
+			return provider!.auth.apiKey!.login!(interaction as any);
+		};
+		return { pi: pi as any, ctx: ctx as any, handlers, state, login };
+	}
+
+	it("selects and saves deepseek-v4.1-flash after /login once Pi has stored the key", async () => {
+		let stored = false;
+		const { state, login } = fakePi(() => stored);
+		expect(await login()).toEqual({ type: "api_key", key: "key" });
+		expect(state.model).toBe(UNKNOWN);
+		stored = true;
+		await expect.poll(() => state.notes).toEqual([
+			`Selected ${PROVIDER_ID}/${DEFAULT_MODEL_ID} and saved it as the default model`,
+		]);
+		expect(state.model?.id).toBe(DEFAULT_MODEL_ID);
+		expect(settings()).toMatchObject({ defaultProvider: PROVIDER_ID, defaultModel: DEFAULT_MODEL_ID });
+	});
+
+	it("switches from another provider's model after /login, keeping other settings", async () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", theme: "dark" }));
+		const { state, login } = fakePi(() => true, OTHER);
+		await login();
+		await expect.poll(() => state.model?.id).toBe(DEFAULT_MODEL_ID);
+		await expect.poll(() => settings().defaultModel).toBe(DEFAULT_MODEL_ID);
+		expect(settings()).toEqual({ defaultProvider: PROVIDER_ID, defaultModel: DEFAULT_MODEL_ID, theme: "dark" });
+	});
+
+	it("keeps and saves the current cysuo model when logging in again", async () => {
+		const { state, login } = fakePi(() => true, model("glm-5.3"));
+		await login();
+		await expect.poll(() => state.notes).toEqual([`Saved ${PROVIDER_ID}/glm-5.3 as the default model`]);
+		expect(state.model?.id).toBe("glm-5.3");
+		expect(settings()).toMatchObject({ defaultProvider: PROVIDER_ID, defaultModel: "glm-5.3" });
+	});
+
+	it("selects on input only when no model is selected", async () => {
+		const { pi, ctx, handlers, state } = fakePi(() => true);
+		await handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		expect(state.model?.id).toBe(DEFAULT_MODEL_ID);
+		state.model = OTHER;
+		await handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		expect(state.model).toBe(OTHER);
+		expect(await useCysuo(pi, ctx)).toBe(true);
+		expect(state.model?.id).toBe(DEFAULT_MODEL_ID);
+	});
+
+	it("does nothing while the key is not configured", async () => {
+		const { ctx, handlers, state } = fakePi(() => false);
+		await handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		expect(state.model).toBe(UNKNOWN);
+		expect(state.notes).toEqual([]);
+		expect(existsSync(join(agentDir, "settings.json"))).toBe(false);
+	});
+
+	it("does not rewrite settings.json when the default is already saved", async () => {
+		expect(await saveDefaultModel(model(), agentDir)).toBe(true);
+		expect(await saveDefaultModel(model(), agentDir)).toBe(false);
+	});
+});
+
+describe("saved default at startup (earendil-works/pi#8810)", () => {
+	const OTHER = { provider: "openrouter", id: "moonshotai/kimi-k2.7-code", api: "openai-completions" } as Model<any>;
+
+	function setup(opts: { saved?: object; configured?: boolean; current?: Model<any> } = {}) {
+		const state = {
+			model: opts.current ?? OTHER,
+			notes: [] as string[],
+			branch: [] as { type: string }[],
+			scoped: [] as unknown[],
+			refreshes: [] as object[],
+		};
+		const provider = cysuoProvider();
+		const pi = {
+			getSettings: () => opts.saved ?? { defaultProvider: PROVIDER_ID, defaultModel: "glm-5.3" },
+			setModel: async (m: Model<any>) => {
+				if (opts.configured === false) return false;
+				state.model = m;
+				return true;
+			},
+		} as any;
+		const ctx = {
+			get model() {
+				return state.model;
+			},
+			get scopedModels() {
+				return state.scoped;
+			},
+			sessionManager: { getBranch: () => state.branch },
+			modelRegistry: {
+				find: (p: string, id: string) => provider.getModels().find((m) => m.provider === p && m.id === id),
+				refresh: async (options: object) => {
+					state.refreshes.push(options);
+					return { aborted: false, errors: new Map() };
+				},
+			},
+			ui: { notify: (message: string) => state.notes.push(message) },
+		} as any;
+		return { pi, ctx, state };
+	}
+
+	it("selects the saved cysuo default when Pi started on another provider", async () => {
+		const { pi, ctx, state } = setup();
+		expect(await restoreSavedDefault(pi, ctx, ["node", "pi"])).toBe(true);
+		expect(state.model.id).toBe("glm-5.3");
+		expect(state.refreshes).toEqual([{ providers: [PROVIDER_ID], allowNetwork: false }]);
+		expect(state.notes).toEqual([`Selected the saved default model ${PROVIDER_ID}/glm-5.3`]);
+	});
+
+	it("leaves the model alone when it already matches, or another default is saved", async () => {
+		const same = setup({ current: model("glm-5.3") });
+		expect(await restoreSavedDefault(same.pi, same.ctx, [])).toBe(false);
+		const other = setup({ saved: { defaultProvider: "openrouter", defaultModel: OTHER.id } });
+		expect(await restoreSavedDefault(other.pi, other.ctx, [])).toBe(false);
+		const unknownModel = setup({ saved: { defaultProvider: PROVIDER_ID, defaultModel: "nope" } });
+		expect(await restoreSavedDefault(unknownModel.pi, unknownModel.ctx, [])).toBe(false);
+		expect(other.state.model).toBe(OTHER);
+	});
+
+	it.each([["--model"], ["--provider"], ["--models"], ["--model=openrouter/x"]])(
+		"respects %s on the command line",
+		async (flag) => {
+			const { pi, ctx, state } = setup();
+			expect(await restoreSavedDefault(pi, ctx, ["node", "pi", flag, "x"])).toBe(false);
+			expect(state.model).toBe(OTHER);
+		},
+	);
+
+	it("respects model scoping, resumed sessions and a missing key", async () => {
+		const scoped = setup();
+		scoped.state.scoped = [{ model: OTHER }];
+		expect(await restoreSavedDefault(scoped.pi, scoped.ctx, [])).toBe(false);
+		const resumed = setup();
+		resumed.state.branch = [{ type: "model_change" }, { type: "message" }];
+		expect(await restoreSavedDefault(resumed.pi, resumed.ctx, [])).toBe(false);
+		const noKey = setup({ configured: false });
+		expect(await restoreSavedDefault(noKey.pi, noKey.ctx, [])).toBe(false);
+		expect(noKey.state.model).toBe(OTHER);
+		expect(noKey.state.notes).toEqual([]);
 	});
 });
 

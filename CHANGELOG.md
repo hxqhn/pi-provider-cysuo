@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-12-01
+
+- After `/login`, select `cysuo/deepseek-v4.1-flash` (or keep the current cysuo model) and save it as the default model in `settings.json`, as Ctrl+S in `/model` does, so new sessions start on it even when other providers are configured. When no model was selected, Pi still prints its `no default model is configured` line first; it is built into Pi.
+- At startup and on `/new`, select the saved cysuo default model when Pi started on another provider's model because the extension provider was not yet counted as configured ([earendil-works/pi#8810](https://github.com/earendil-works/pi/issues/8810)). Skipped when `--model`, `--provider` or `--models` is given, model scoping is active, or the session already has messages.
+- Show the provider as `Cysuo` in `/login` and each model by its id only in `/model`.
+
 ## [0.1.1] - 2026-12-01
 
 - Document `pi update --extensions` for upgrading the extension.

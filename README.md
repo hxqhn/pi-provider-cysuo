@@ -26,7 +26,7 @@ pi install npm:pi-provider-cysuo
 
 ```bash
 # 1. 存入 ~/.pi/agent/auth.json（推荐）
-pi auth login cysuo --api-key      # 或在 Pi 里输入 /login，选择“词元所 Cysuo”
+pi auth login cysuo --api-key      # 或在 Pi 里输入 /login，选择 “Cysuo”
 
 # 2. 环境变量
 export CYSUO_API_KEY=...
@@ -42,11 +42,19 @@ pi --model cysuo/ernie-5.1 --thinking high
 pi --model cysuo/glm-5.3 --thinking max
 ```
 
-在 Pi 中用 `/model` 切换。没有配置其他 provider 时，Pi 自动选中 `cysuo/deepseek-v4.1-flash`；否则在 `/model` 中选中后按 Ctrl+S 保存，或在 `~/.pi/agent/settings.json` 中写：
+在 Pi 中用 `/model` 切换。
+
+在 Pi 里用 `/login` 保存词元所 key 后，本扩展自动选中 `cysuo/deepseek-v4.1-flash`，并把它写入 `~/.pi/agent/settings.json` 作为默认模型（等同于在 `/model` 中按 Ctrl+S），显示 `Selected cysuo/deepseek-v4.1-flash and saved it as the default model`。之后启动 Pi 都直接使用它，即使还配置了其他 provider。当前已经是某个 cysuo 模型时保留该模型，只把它存为默认。只改 `defaultProvider` 和 `defaultModel` 两项，其他设置不变。
+
+当前没有选中模型时（例如第一次配置），Pi 会在上面那行之前先报 `no default model is configured for provider "cysuo"`，可以忽略：这行提示写死在 Pi 里，扩展无法关闭。
+
+用 `pi auth login` 或 `CYSUO_API_KEY` 配置 key 时不会自动保存默认模型。没有配置其他 provider 时，Pi 启动时会自动选中 `cysuo/deepseek-v4.1-flash`；否则在 `/model` 中选中后按 Ctrl+S 保存，或在 `~/.pi/agent/settings.json` 中写：
 
 ```json
 { "defaultProvider": "cysuo", "defaultModel": "deepseek-v4.1-flash" }
 ```
+
+Pi 有时在扩展 provider 的 key 状态就绪前就选好启动模型，于是忽略已保存的 cysuo 默认模型，改用其他 provider 的模型（[earendil-works/pi#8810](https://github.com/earendil-works/pi/issues/8810)）。本扩展在启动和 `/new` 时检查这种情况，改回保存的模型，并显示 `Selected the saved default model cysuo/...`。命令行带 `--model` / `--provider` / `--models`、启用了模型范围（`enabledModels`）或恢复已有对话时不做处理。
 
 ### 思考级别
 
